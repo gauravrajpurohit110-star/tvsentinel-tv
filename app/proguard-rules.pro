@@ -1,0 +1,2 @@
+-keep class tsnetbridge.** { *; }
+-keep class go.** { *; }

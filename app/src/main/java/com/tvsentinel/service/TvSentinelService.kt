@@ -3,8 +3,15 @@ package com.tvsentinel.service
 import android.app.Notification
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -23,8 +30,11 @@ import org.json.JSONObject
 import tsnetbridge.InterfaceProvider
 import tsnetbridge.Tsnetbridge
 import java.io.File
+import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 class TvSentinelService : Service() {
     lateinit var prefs: PrefsStore
@@ -39,6 +49,12 @@ class TvSentinelService : Service() {
     private val bgExecutor = Executors.newSingleThreadExecutor()
     private val statusExecutor = Executors.newSingleThreadScheduledExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val tsStarting = AtomicBoolean(false)
+
+    private var retryDelayMs = 5_000L
+    private var retryRunnable: Runnable? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var wakeReceiver: BroadcastReceiver? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -53,8 +69,10 @@ class TvSentinelService : Service() {
 
         startForegroundSafely()
         startApiServer()
+        registerNetworkWatchdog()
+        registerWakeReceiver()
         if (prefs.tailscaleEnabled) {
-            startEmbeddedTailscale()
+            ensureTailscaleOnline(forceRestart = false)
         }
         startStatusBroadcastLoop()
     }
@@ -63,10 +81,12 @@ class TvSentinelService : Service() {
         when (intent?.action) {
             ACTION_START_TAILSCALE -> {
                 prefs.tailscaleEnabled = true
-                startEmbeddedTailscale()
+                retryDelayMs = 5_000L
+                ensureTailscaleOnline(forceRestart = true)
             }
             ACTION_STOP_TAILSCALE -> {
                 prefs.tailscaleEnabled = false
+                cancelRetry()
                 bgExecutor.execute {
                     try { Tsnetbridge.stop() } catch (_: Throwable) {}
                 }
@@ -74,14 +94,23 @@ class TvSentinelService : Service() {
             ACTION_RESET_TAILSCALE -> {
                 prefs.authKey = ""
                 prefs.resetPairing()
+                cancelRetry()
                 bgExecutor.execute {
                     try { Tsnetbridge.resetState(tsStateDir().absolutePath) } catch (_: Throwable) {}
-                    if (prefs.tailscaleEnabled) startEmbeddedTailscale()
+                    if (prefs.tailscaleEnabled) {
+                        ensureTailscaleOnline(forceRestart = true)
+                    }
                 }
             }
             ACTION_RESTART_API -> {
                 apiServer?.stop()
                 startApiServer()
+            }
+            else -> {
+                // Re-triggered by BootReceiver, wake, or OS START_STICKY restart
+                if (prefs.tailscaleEnabled) {
+                    ensureTailscaleOnline(forceRestart = false)
+                }
             }
         }
         return START_STICKY
@@ -123,15 +152,32 @@ class TvSentinelService : Service() {
         ).also { it.start() }
     }
 
-    private fun startEmbeddedTailscale() {
+    private fun ensureTailscaleOnline(forceRestart: Boolean) {
+        if (!prefs.tailscaleEnabled) return
+        if (!forceRestart) {
+            val st = getTailscaleStatus()
+            val backend = st.optString("backendState", "")
+            val isRunning = st.optBoolean("running", false)
+            if (isRunning && (backend.equals("Running", true) || backend.equals("NeedsLogin", true) || backend.equals("Starting", true))) {
+                retryDelayMs = 5_000L
+                return
+            }
+        }
+
+        if (!hasUsableNetwork()) {
+            // Wi-Fi is still connecting after boot/wake; retry shortly and also wake on NetworkCallback.
+            scheduleRetry()
+            return
+        }
+
+        if (!tsStarting.compareAndSet(false, true)) return
         val targetPort = if (prefs.allowLanAccess) PUBLIC_PORT else LOOPBACK_PORT
         val stateDir = tsStateDir().absolutePath
         val host = prefs.hostname
         val key = prefs.authKey
+
         bgExecutor.execute {
             try {
-                // Bypass Android 11+ SELinux netlink_route_socket denial by supplying
-                // network interfaces from Java's NetworkInterface API (same pattern as tailscale-android).
                 Tsnetbridge.setInterfaceProvider(object : InterfaceProvider {
                     override fun getInterfacesJSON(): String = buildAndroidInterfacesJson()
                 })
@@ -140,12 +186,98 @@ class TvSentinelService : Service() {
                     host,
                     key,
                     "127.0.0.1:$targetPort",
-                    "127.0.0.1:6466", // Optional Android TV Remote v2 relay over Tailscale!
+                    "127.0.0.1:6466",
                     PUBLIC_PORT.toLong(),
                     6466L
                 )
+                retryDelayMs = 5_000L
+                cancelRetry()
             } catch (_: Throwable) {
+                scheduleRetry()
+            } finally {
+                tsStarting.set(false)
             }
+        }
+    }
+
+    private fun scheduleRetry() {
+        mainHandler.post {
+            if (!prefs.tailscaleEnabled) return@post
+            cancelRetry()
+            val delay = retryDelayMs
+            retryDelayMs = (retryDelayMs * 2).coerceAtMost(30_000L)
+            val r = Runnable { ensureTailscaleOnline(forceRestart = false) }
+            retryRunnable = r
+            mainHandler.postDelayed(r, delay)
+        }
+    }
+
+    private fun cancelRetry() {
+        retryRunnable?.let { mainHandler.removeCallbacks(it) }
+        retryRunnable = null
+    }
+
+    private fun registerNetworkWatchdog() {
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        val req = NetworkRequest.Builder()
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .build()
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                if (!prefs.tailscaleEnabled) return
+                // Give DHCP/DNS a brief moment to settle after Wi-Fi connects on TV boot
+                mainHandler.postDelayed({
+                    retryDelayMs = 5_000L
+                    ensureTailscaleOnline(forceRestart = false)
+                }, 2500L)
+            }
+
+            override fun onLost(network: Network) {
+                // Keep retrying once a network comes back
+                if (prefs.tailscaleEnabled) scheduleRetry()
+            }
+        }
+        try {
+            cm.registerNetworkCallback(req, cb)
+            networkCallback = cb
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun registerWakeReceiver() {
+        val rx = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                if (intent?.action == Intent.ACTION_SCREEN_ON && prefs.tailscaleEnabled) {
+                    mainHandler.postDelayed({
+                        retryDelayMs = 5_000L
+                        ensureTailscaleOnline(forceRestart = false)
+                    }, 3000L)
+                }
+            }
+        }
+        try {
+            registerReceiver(rx, IntentFilter(Intent.ACTION_SCREEN_ON))
+            wakeReceiver = rx
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun hasUsableNetwork(): Boolean {
+        return try {
+            val ifaces = NetworkInterface.getNetworkInterfaces() ?: return false
+            while (ifaces.hasMoreElements()) {
+                val ni = ifaces.nextElement()
+                if (!ni.isUp || ni.isLoopback) continue
+                for (ia in ni.interfaceAddresses) {
+                    val addr = ia.address
+                    if (addr is Inet4Address && !addr.isLoopbackAddress) {
+                        return true
+                    }
+                }
+            }
+            false
+        } catch (_: Exception) {
+            false
         }
     }
 
@@ -191,7 +323,7 @@ class TvSentinelService : Service() {
                 srv.broadcastJson("status", srv.buildStatusPayload())
             } catch (_: Exception) {
             }
-        }, 2500L, 2500L, java.util.concurrent.TimeUnit.MILLISECONDS)
+        }, 2500L, 2500L, TimeUnit.MILLISECONDS)
     }
 
     private fun tsStateDir(): File = File(filesDir, "tsnet-state")
@@ -223,6 +355,19 @@ class TvSentinelService : Service() {
     }
 
     override fun onDestroy() {
+        cancelRetry()
+        networkCallback?.let { cb ->
+            try {
+                (getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager)
+                    ?.unregisterNetworkCallback(cb)
+            } catch (_: Exception) {
+            }
+        }
+        networkCallback = null
+        wakeReceiver?.let { rx ->
+            try { unregisterReceiver(rx) } catch (_: Exception) {}
+        }
+        wakeReceiver = null
         statusExecutor.shutdownNow()
         apiServer?.stop()
         popupManager.destroy()

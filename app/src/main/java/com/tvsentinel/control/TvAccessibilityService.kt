@@ -5,6 +5,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.os.Build
 import android.provider.Settings
+import android.view.View
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 
@@ -44,10 +45,10 @@ class TvAccessibilityService : AccessibilityService() {
             }
             "POWER_DIALOG" -> performGlobalAction(GLOBAL_ACTION_POWER_DIALOG)
             "OK", "DPAD_CENTER", "ENTER" -> clickFocusedNode()
-            "DPAD_UP" -> moveFocus(AccessibilityNodeInfo.FOCUS_UP)
-            "DPAD_DOWN" -> moveFocus(AccessibilityNodeInfo.FOCUS_DOWN)
-            "DPAD_LEFT" -> moveFocus(AccessibilityNodeInfo.FOCUS_LEFT)
-            "DPAD_RIGHT" -> moveFocus(AccessibilityNodeInfo.FOCUS_RIGHT)
+            "DPAD_UP" -> moveFocus(View.FOCUS_UP)
+            "DPAD_DOWN" -> moveFocus(View.FOCUS_DOWN)
+            "DPAD_LEFT" -> moveFocus(View.FOCUS_LEFT)
+            "DPAD_RIGHT" -> moveFocus(View.FOCUS_RIGHT)
             else -> false
         }
     }

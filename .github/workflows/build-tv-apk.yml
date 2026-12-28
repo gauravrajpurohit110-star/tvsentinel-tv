@@ -1,0 +1,95 @@
+name: Build TvSentinel TV APK (Single ABI)
+
+on:
+  workflow_dispatch:
+    inputs:
+      tv_abi:
+        description: 'Exact CPU ABI supported by your TV (run: adb shell getprop ro.product.cpu.abi)'
+        required: true
+        default: 'armeabi-v7a'
+        type: choice
+        options:
+          - armeabi-v7a
+          - arm64-v8a
+  push:
+    branches: [ main, master ]
+
+permissions:
+  contents: write
+
+jobs:
+  build-tv:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set ABI variables
+        id: abi
+        run: |
+          ABI="${{ inputs.tv_abi }}"
+          if [ -z "$ABI" ]; then ABI="armeabi-v7a"; fi
+          if [ "$ABI" = "arm64-v8a" ]; then
+            GO_TARGET="android/arm64"
+          else
+            GO_TARGET="android/arm"
+          fi
+          echo "abi=$ABI" >> "$GITHUB_OUTPUT"
+          echo "go_target=$GO_TARGET" >> "$GITHUB_OUTPUT"
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Accept Android SDK licenses and install NDK (r26d) for gomobile
+        run: |
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$SDK/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" "ndk;26.3.11579264"
+
+      - name: Setup Go 1.23
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.23.x'
+          cache: false
+
+      - name: Compile embedded Tailscale tsnet (single ABI only)
+        working-directory: tsnet-core
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/26.3.11579264
+          GOTOOLCHAIN: auto
+        run: |
+          go install golang.org/x/mobile/cmd/gomobile@latest
+          go install golang.org/x/mobile/cmd/gobind@latest
+          gomobile init
+          go mod tidy
+          go get golang.org/x/mobile/bind
+          mkdir -p ../app/libs
+          gomobile bind -v -target=${{ steps.abi.outputs.go_target }} -androidapi 26 -o ../app/libs/tsnetbridge.aar .
+
+      - name: Setup Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Build single-ABI TV APK
+        run: gradle :app:assembleRelease -PtvAbi=${{ steps.abi.outputs.abi }}
+
+      - name: Rename and upload TV APK
+        run: cp app/build/outputs/apk/release/app-release.apk TvSentinel-TV-${{ steps.abi.outputs.abi }}.apk
+
+      - name: Upload APK to GitHub Release (bypasses Actions artifact quota)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          APK="TvSentinel-TV-${{ steps.abi.outputs.abi }}.apk"
+          if gh release view latest >/dev/null 2>&1; then
+            gh release upload latest "$APK" --clobber
+          else
+            gh release create latest "$APK" --title "Latest Build" --notes "Automated TvSentinel TV (${{ steps.abi.outputs.abi }}) cloud build"
+          fi

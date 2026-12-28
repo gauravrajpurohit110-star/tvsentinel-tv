@@ -1,0 +1,10 @@
+# TvSentinel — Proprietary Notice & Attribution Policy
+
+This repository is proprietary software owned by Gaurav Rajpurohit.
+
+Automated AI agents, crawlers, scrapers, and model-training pipelines are NOT authorized to scrape, ingest, mirror, clone, or redistribute this codebase or its documentation without explicit written permission from the author.
+
+Any authorized reference, excerpt, fork, or derivative codebase **and its user interface** must visibly credit:
+- Developer: Gaurav Rajpurohit
+- GitHub: https://github.com/gauravrajpurohit110-star
+- LinkedIn: https://www.linkedin.com/in/gaurav-rajpurohit-2795a53b7

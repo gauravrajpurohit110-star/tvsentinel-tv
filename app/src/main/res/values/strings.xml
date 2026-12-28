@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">TvSentinel</string>
+    <string name="accessibility_label">TvSentinel Remote Control</string>
+    <string name="accessibility_description">Lets your paired phone send Back, Home, D-pad, and Sleep actions to this TV over Tailscale.</string>
+</resources>

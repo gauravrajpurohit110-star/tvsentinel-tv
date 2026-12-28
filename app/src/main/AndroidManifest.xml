@@ -60,6 +60,16 @@
             android:taskAffinity=""
             android:theme="@style/Theme.TvSentinel.PopupDialog" />
 
+        <!-- Zero-disk RAM-only gallery photo / long video player -->
+        <activity
+            android:name=".cast.StreamPlayerActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:launchMode="singleInstance"
+            android:taskAffinity=""
+            android:theme="@style/Theme.TvSentinel" />
+
         <!-- Dedicated foreground service hosting embedded tsnet + API server + popup manager -->
         <service
             android:name=".service.TvSentinelService"

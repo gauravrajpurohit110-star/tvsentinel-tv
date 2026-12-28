@@ -118,6 +118,91 @@ class AppMonitor(private val context: Context) {
         return arr
     }
 
+    fun getDailyUsageReport(): JSONObject {
+        val appsArr = JSONArray()
+        if (!hasUsageAccess() || usageStats == null) {
+            return JSONObject().apply {
+                put("hasUsageAccess", false)
+                put("totalMinutes", 0)
+                put("apps", appsArr)
+            }
+        }
+
+        val cal = java.util.Calendar.getInstance().apply {
+            set(java.util.Calendar.HOUR_OF_DAY, 0)
+            set(java.util.Calendar.MINUTE, 0)
+            set(java.util.Calendar.SECOND, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }
+        val startMs = cal.timeInMillis
+        val nowMs = System.currentTimeMillis()
+        val durationsMs = HashMap<String, Long>()
+        val openSince = HashMap<String, Long>()
+
+        try {
+            val events = usageStats.queryEvents(startMs, nowMs)
+            val event = UsageEvents.Event()
+            while (events.hasNextEvent()) {
+                events.getNextEvent(event)
+                val pkg = event.packageName ?: continue
+                if (pkg == context.packageName || isLauncherNoise(pkg)) continue
+                @Suppress("DEPRECATION")
+                when (event.eventType) {
+                    UsageEvents.Event.ACTIVITY_RESUMED,
+                    UsageEvents.Event.MOVE_TO_FOREGROUND -> {
+                        if (!openSince.containsKey(pkg)) {
+                            openSince[pkg] = event.timeStamp
+                        }
+                    }
+                    UsageEvents.Event.ACTIVITY_PAUSED,
+                    UsageEvents.Event.ACTIVITY_STOPPED,
+                    UsageEvents.Event.MOVE_TO_BACKGROUND -> {
+                        val started = openSince.remove(pkg)
+                        if (started != null && event.timeStamp > started) {
+                            durationsMs[pkg] = (durationsMs[pkg] ?: 0L) + (event.timeStamp - started)
+                        }
+                    }
+                }
+            }
+            // Credit any currently open app up to now
+            for ((pkg, started) in openSince) {
+                if (nowMs > started) {
+                    durationsMs[pkg] = (durationsMs[pkg] ?: 0L) + (nowMs - started)
+                }
+            }
+        } catch (_: Exception) {
+        }
+
+        val filtered = durationsMs.entries
+            .map { it.key to (it.value / 60_000L) }
+            .filter { it.second >= 1L }
+            .sortedByDescending { it.second }
+            .take(10)
+
+        val totalMin = filtered.sumOf { it.second }
+        for ((pkg, mins) in filtered) {
+            val pct = if (totalMin > 0) ((mins * 100L) / totalMin).toInt() else 0
+            appsArr.put(JSONObject().apply {
+                put("package", pkg)
+                put("label", getAppLabel(pkg))
+                put("minutes", mins)
+                put("percent", pct)
+            })
+        }
+
+        return JSONObject().apply {
+            put("hasUsageAccess", true)
+            put("totalMinutes", totalMin)
+            put("apps", appsArr)
+        }
+    }
+
+    private fun isLauncherNoise(pkg: String): Boolean {
+        val l = pkg.lowercase()
+        return l == "android" || l.contains("systemui") || l.contains("tvlauncher") ||
+            l.contains("leanbacklauncher") || l.contains("packageinstaller")
+    }
+
     fun getAppLabel(pkg: String): String {
         labelCache[pkg]?.let { return it }
         val resolved = try {

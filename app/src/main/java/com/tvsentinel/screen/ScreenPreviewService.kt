@@ -30,6 +30,7 @@ class ScreenPreviewService : Service() {
     private var imageReader: ImageReader? = null
     private var thread: HandlerThread? = null
     private var handler: Handler? = null
+    private var idleWatchdog: Runnable? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -157,10 +158,25 @@ class ScreenPreviewService : Service() {
             handler
         )
         isRunning = true
+        lastRequestedMs = System.currentTimeMillis()
+        // Auto-exit MediaProjection if nobody views the preview for 60s (prevents zombie service/RAM waste)
+        val wd = object : Runnable {
+            override fun run() {
+                if (System.currentTimeMillis() - lastRequestedMs > 60_000L) {
+                    stopSelf()
+                } else {
+                    handler?.postDelayed(this, 10_000L)
+                }
+            }
+        }
+        idleWatchdog = wd
+        handler?.postDelayed(wd, 10_000L)
     }
 
     private fun stopCapture() {
         isRunning = false
+        idleWatchdog?.let { handler?.removeCallbacks(it) }
+        idleWatchdog = null
         try { virtualDisplay?.release() } catch (_: Exception) {}
         virtualDisplay = null
         try { imageReader?.close() } catch (_: Exception) {}
@@ -170,6 +186,7 @@ class ScreenPreviewService : Service() {
         thread?.quitSafely()
         thread = null
         handler = null
+        latestFrame = null
     }
 
     override fun onDestroy() {
@@ -202,5 +219,12 @@ class ScreenPreviewService : Service() {
         @Volatile
         var latestFrameAtMs: Long = 0L
             private set
+
+        @Volatile
+        var lastRequestedMs: Long = 0L
+
+        fun markViewerActive() {
+            lastRequestedMs = System.currentTimeMillis()
+        }
     }
 }

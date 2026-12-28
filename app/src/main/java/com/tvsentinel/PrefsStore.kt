@@ -68,6 +68,22 @@ class PrefsStore(context: Context) {
         get() = prefs.getBoolean(KEY_ALLOW_LAN, false)
         set(value) = prefs.edit().putBoolean(KEY_ALLOW_LAN, value).apply()
 
+    var bedtimeTargetMs: Long
+        get() = prefs.getLong(KEY_BEDTIME_TARGET_MS, 0L)
+        set(value) = prefs.edit().putLong(KEY_BEDTIME_TARGET_MS, value).apply()
+
+    var bedtimeSleepAction: Boolean
+        get() = prefs.getBoolean(KEY_BEDTIME_SLEEP, true)
+        set(value) = prefs.edit().putBoolean(KEY_BEDTIME_SLEEP, value).apply()
+
+    var lastSharedUrl: String
+        get() = prefs.getString(KEY_LAST_SHARED_URL, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_LAST_SHARED_URL, value.trim()).apply()
+
+    var lastSharedTitle: String
+        get() = prefs.getString(KEY_LAST_SHARED_TITLE, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_LAST_SHARED_TITLE, value.trim()).apply()
+
     fun isValidToken(supplied: String): Boolean {
         if (!pinRequired) return true
         val candidate = supplied.trim()
@@ -138,5 +154,9 @@ class PrefsStore(context: Context) {
         private const val KEY_AUTH_KEY = "ts_auth_key"
         private const val KEY_TS_ENABLED = "ts_enabled"
         private const val KEY_ALLOW_LAN = "allow_lan"
+        private const val KEY_BEDTIME_TARGET_MS = "bedtime_target_ms"
+        private const val KEY_BEDTIME_SLEEP = "bedtime_sleep"
+        private const val KEY_LAST_SHARED_URL = "last_shared_url"
+        private const val KEY_LAST_SHARED_TITLE = "last_shared_title"
     }
 }

@@ -24,7 +24,9 @@ import com.tvsentinel.control.RemoteController
 import com.tvsentinel.monitor.AppMonitor
 import com.tvsentinel.monitor.SystemMonitor
 import com.tvsentinel.popup.PopupOverlayManager
+import com.tvsentinel.timer.BedtimeTimerManager
 import com.tvsentinel.ui.SetupActivity
+import com.tvsentinel.voice.VoicePlayerManager
 import org.json.JSONArray
 import org.json.JSONObject
 import tsnetbridge.InterfaceProvider
@@ -40,6 +42,10 @@ class TvSentinelService : Service() {
     lateinit var prefs: PrefsStore
         private set
     lateinit var popupManager: PopupOverlayManager
+        private set
+    lateinit var voiceManager: VoicePlayerManager
+        private set
+    lateinit var timerManager: BedtimeTimerManager
         private set
     private lateinit var systemMonitor: SystemMonitor
     private lateinit var appMonitor: AppMonitor
@@ -66,6 +72,13 @@ class TvSentinelService : Service() {
         popupManager = PopupOverlayManager(this) { receipt ->
             apiServer?.broadcastJson("popup", receipt.toJson())
         }
+        voiceManager = VoicePlayerManager(this) { st ->
+            apiServer?.broadcastJson("voice", st)
+        }
+        timerManager = BedtimeTimerManager(this, prefs, remoteController, popupManager) { st ->
+            apiServer?.broadcastJson("timer", st)
+        }
+        timerManager.restoreIfPending()
 
         startForegroundSafely()
         startApiServer()
@@ -132,6 +145,10 @@ class TvSentinelService : Service() {
 
     fun getFullStatus(): JSONObject = apiServer?.buildStatusPayload() ?: JSONObject()
 
+    fun notifyCastChanged(status: JSONObject) {
+        apiServer?.broadcastJson("cast", status)
+    }
+
     private fun startApiServer() {
         val port = if (prefs.allowLanAccess) PUBLIC_PORT else LOOPBACK_PORT
         apiServer = LocalApiServer(
@@ -143,6 +160,8 @@ class TvSentinelService : Service() {
             appMonitor = appMonitor,
             remoteController = remoteController,
             popupManager = popupManager,
+            voiceManager = voiceManager,
+            timerManager = timerManager,
             tsStatusProvider = { getTailscaleStatus() },
             onPairedChanged = { phoneName ->
                 mainHandler.post {
@@ -370,6 +389,8 @@ class TvSentinelService : Service() {
         wakeReceiver = null
         statusExecutor.shutdownNow()
         apiServer?.stop()
+        timerManager.destroy()
+        voiceManager.destroy()
         popupManager.destroy()
         Thread {
             try { Tsnetbridge.stop() } catch (_: Throwable) {}

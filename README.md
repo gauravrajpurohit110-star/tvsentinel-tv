@@ -1,4 +1,4 @@
-# TvSentinel — Remote TV Monitor, Popups & Control Over Private Tailscale
+# TvSentinel — Remote TV Monitor, Popups & Control Over Private Tailscale (in simple it is an software which can give you power to monitor or control your smart tv from worlds another corner)
 
 Ever wondered what your child is actually watching on the living-room TV while you're in another room or away from home? Or tried calling someone down for dinner when they're glued to a loud movie and can't hear you?
 
